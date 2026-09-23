@@ -12,6 +12,9 @@ https://github.com/xinun/simple_recording_tool/releases/tag/v0.1.0
 
 
 ## 사용 방법
+### .exe download
+<img width="277" height="136" alt="image" src="https://github.com/user-attachments/assets/1d658c66-8954-49ff-9153-97e9d2f21d87" />
+<img width="437" height="225" alt="image" src="https://github.com/user-attachments/assets/085f51d8-1534-4e36-830d-ad0680f68b9e" />
 
 1. `MeetRecorder.exe`를 실행합니다.
 2. 회의 소리가 나오는 스피커 또는 헤드폰과 사용할 마이크를 선택합니다.
