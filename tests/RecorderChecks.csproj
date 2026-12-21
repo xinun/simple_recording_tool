@@ -9,5 +9,6 @@
     <ProjectReference Include="../MeetRecorder.csproj" />
     <Compile Include="../CaptureStopTracker.cs" Link="CaptureStopTracker.cs" />
     <Compile Include="../AudioRecorder.cs" Link="AudioRecorder.cs" />
+    <Compile Include="../ReleaseUpdate.cs" Link="ReleaseUpdate.cs" />
   </ItemGroup>
 </Project>

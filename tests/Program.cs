@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using MeetRecorder;
 using NAudio.Wave;
 
@@ -6,6 +7,30 @@ static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
 }
+
+var currentVersion = new Version(0, 1, 2, 0);
+var release = JsonSerializer.Deserialize<ReleaseUpdate.Release>("""
+    {
+        "tag_name": "v0.1.10",
+        "draft": false,
+        "prerelease": false,
+        "assets": [{ "name": "MeetRecorder.exe", "state": "uploaded", "size": 1024 }]
+    }
+    """, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+    ?? throw new InvalidOperationException("Expected release metadata.");
+var availableUpdate = ReleaseUpdate.GetAvailableUpdate(release, currentVersion);
+Check(availableUpdate?.ReleaseUrl == "https://github.com/xinun/simple_recording_tool/releases/tag/v0.1.10",
+    "A newer published release with an executable must link to its GitHub release.");
+Check(ReleaseUpdate.GetAvailableUpdate(release with { Tag = "v0.1.2" }, currentVersion) is null &&
+    ReleaseUpdate.GetAvailableUpdate(release with { Tag = "v0.1.1" }, currentVersion) is null,
+    "Equal and older versions must stay hidden.");
+Check(ReleaseUpdate.GetAvailableUpdate(release with { Tag = "v0.1.10-preview.1" }, currentVersion) is null &&
+    ReleaseUpdate.GetAvailableUpdate(release with { Draft = true }, currentVersion) is null &&
+    ReleaseUpdate.GetAvailableUpdate(release with { Prerelease = true }, currentVersion) is null,
+    "The portable app only offers published stable versions.");
+Check(ReleaseUpdate.GetAvailableUpdate(release with { Assets = [] }, currentVersion) is null &&
+    ReleaseUpdate.GetAvailableUpdate(release with { Assets = [new("MeetRecorder.exe", "starter", 0)] }, currentVersion) is null,
+    "An update is available only when its executable is uploaded.");
 
 var deviceError = new IOException("Device disconnected");
 var early = new FakeCapture();
@@ -82,7 +107,7 @@ finally
 {
     Directory.Delete(directory, true);
 }
-Console.WriteLine("PASS: early device stop, normal stop, failure during stop, event cleanup, recovered MP3/readback, WAV preservation on failure.");
+Console.WriteLine("PASS: release selection, early device stop, normal stop, failure during stop, event cleanup, recovered MP3/readback, WAV preservation on failure.");
 
 sealed class FakeCapture : IWaveIn
 {

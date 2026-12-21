@@ -12,13 +12,18 @@ internal sealed class MainForm : Form
     private readonly TextBox _folderBox = new() { ReadOnly = true };
     private readonly Button _browseButton = new() { Text = "찾아보기" };
     private readonly Button _refreshButton = new() { Text = "장치 새로고침" };
+    private readonly Button _micTestButton = new() { Text = "마이크 확인", Enabled = false };
     private readonly Button _recordButton = new() { Text = "녹음 시작" };
     private readonly Button _openFolderButton = new() { Text = "저장 폴더 열기" };
+    private readonly LinkLabel _updateLink = new() { AutoSize = true, Visible = false };
     private readonly Label _statusLabel = new() { Text = "녹음 준비", AutoSize = true };
     private readonly Label _timerLabel = new() { Text = "00:00:00", AutoSize = true };
     private readonly ProgressBar _progressBar = new() { Visible = false, Minimum = 0, Maximum = 100 };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
+    private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = (int)TimeSpan.FromHours(6).TotalMilliseconds };
+    private readonly CancellationTokenSource _updateCancellation = new();
     private readonly AudioRecorder _recorder = new();
+    private ReleaseUpdate? _availableUpdate;
     private MMDeviceEnumerator? _deviceEnumerator;
     private DateTime _recordingStartedAt;
     private bool _busy;
@@ -39,9 +44,18 @@ internal sealed class MainForm : Form
         _browseButton.Click += BrowseButtonClick;
         _openFolderButton.Click += (_, _) => OpenSaveFolder();
         _refreshButton.Click += (_, _) => LoadDevices();
+        _microphoneBox.SelectedIndexChanged += (_, _) => UpdateMicTestAvailability();
+        _micTestButton.Click += (_, _) => TestMicrophone();
+        _updateLink.LinkClicked += (_, _) => OpenUpdateRelease();
         _timer.Tick += (_, _) => UpdateElapsedTime();
+        _updateTimer.Tick += async (_, _) => await CheckForUpdateAsync();
         FormClosing += MainFormClosing;
-        Shown += (_, _) => LoadDevices();
+        Shown += async (_, _) =>
+        {
+            LoadDevices();
+            _updateTimer.Start();
+            await CheckForUpdateAsync();
+        };
     }
 
     private void BuildLayout()
@@ -67,41 +81,35 @@ internal sealed class MainForm : Form
             RowCount = 10,
         };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        content.Controls.Add(title);
+        var header = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _updateLink.Anchor = AnchorStyles.Right;
+        header.Controls.Add(title, 0, 0);
+        header.Controls.Add(_updateLink, 1, 0);
+        content.Controls.Add(header);
         content.Controls.Add(description);
         content.Controls.Add(CreateField("녹음 파일 제목", _titleBox));
-        content.Controls.Add(CreateDeviceField());
-        content.Controls.Add(CreateField("마이크", _microphoneBox));
-        content.Controls.Add(CreateFolderField());
+        content.Controls.Add(CreateFieldWithButton("소리가 나오는 스피커·헤드폰\r\n(화면 녹음이 안 된다면 장비를 확인하고 새로고침을 눌러주세요)",
+            _speakerBox, _refreshButton, 40));
+        content.Controls.Add(CreateFieldWithButton("마이크", _microphoneBox, _micTestButton, 24));
+        content.Controls.Add(CreateFieldWithButton("저장 폴더", _folderBox, _browseButton, 24));
         content.Controls.Add(CreateStatusPanel());
         content.Controls.Add(_progressBar);
         content.Controls.Add(CreateActionPanel());
         Controls.Add(content);
     }
 
-    private Control CreateDeviceField()
+    private static Control CreateFieldWithButton(string label, Control input, Button button, int buttonTop)
     {
         var panel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        panel.Controls.Add(CreateField("소리가 나오는 스피커·헤드폰\r\n(화면 녹음이 안 된다면 장비를 확인하고 새로고침을 눌러주세요)", _speakerBox), 0, 0);
-        _refreshButton.Margin = new Padding(8, 40, 0, 0);
-        _refreshButton.AutoSize = true;
-        panel.Controls.Add(_refreshButton, 1, 0);
+        panel.Controls.Add(CreateField(label, input), 0, 0);
+        button.Margin = new Padding(8, buttonTop, 0, 0);
+        button.AutoSize = true;
+        panel.Controls.Add(button, 1, 0);
         return panel;
-    }
-
-    private Control CreateFolderField()
-    {
-        var wrapper = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
-        wrapper.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        wrapper.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var field = CreateField("저장 폴더", _folderBox);
-        wrapper.Controls.Add(field, 0, 0);
-        _browseButton.Margin = new Padding(8, 24, 0, 0);
-        _browseButton.AutoSize = true;
-        wrapper.Controls.Add(_browseButton, 1, 0);
-        return wrapper;
     }
 
     private static Control CreateField(string label, Control input)
@@ -206,6 +214,49 @@ internal sealed class MainForm : Form
             }
         }
         if (box.Items.Count > 0) box.SelectedIndex = 0;
+    }
+
+    private void UpdateMicTestAvailability() =>
+        _micTestButton.Enabled = _microphoneBox.Enabled && _microphoneBox.SelectedItem is DeviceItem;
+
+    private void TestMicrophone()
+    {
+        if (_microphoneBox.SelectedItem is not DeviceItem microphone || _recorder.IsRecording || _busy) return;
+
+        using var dialog = new MicrophoneTestForm(microphone.Device) { Font = Font, BackColor = BackColor };
+        dialog.ShowDialog(this);
+    }
+
+    private async Task CheckForUpdateAsync()
+    {
+        var cancellationToken = _updateCancellation.Token;
+        try
+        {
+            var update = await ReleaseUpdate.CheckAsync(cancellationToken);
+            if (cancellationToken.IsCancellationRequested) return;
+
+            _availableUpdate = update;
+            _updateLink.Text = update is null ? "" : $"새 버전 v{update.Version}";
+            _updateLink.Visible = update is not null;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            Debug.WriteLine($"Update check skipped: {exception.Message}");
+        }
+    }
+
+    private void OpenUpdateRelease()
+    {
+        if (_availableUpdate is not { } update) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(update.ReleaseUrl) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception exception)
+        {
+            MessageBox.Show(this, $"릴리스 페이지를 열지 못했습니다.\n\n{exception.Message}",
+                "업데이트 확인", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private async void RecordButtonClick(object? sender, EventArgs e)
@@ -322,6 +373,7 @@ internal sealed class MainForm : Form
         _titleBox.Enabled = enabled;
         _browseButton.Enabled = enabled;
         _refreshButton.Enabled = enabled;
+        UpdateMicTestAvailability();
     }
 
     private async void MainFormClosing(object? sender, FormClosingEventArgs e)
@@ -347,9 +399,12 @@ internal sealed class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !IsDisposed)
         {
             _timer.Dispose();
+            _updateTimer.Dispose();
+            _updateCancellation.Cancel();
+            _updateCancellation.Dispose();
             _recorder.Dispose();
             _deviceEnumerator?.Dispose();
         }
