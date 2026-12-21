@@ -30,7 +30,7 @@ internal sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "Windows 음성 녹음기";
+        Text = $"Windows 음성 녹음기 v{ReleaseUpdate.CurrentVersion.ToString(3)}";
         ClientSize = new Size(540, 475);
         MinimumSize = new Size(500, 500);
         StartPosition = FormStartPosition.CenterScreen;
