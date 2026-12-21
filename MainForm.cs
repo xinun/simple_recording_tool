@@ -46,7 +46,7 @@ internal sealed class MainForm : Form
         _refreshButton.Click += (_, _) => LoadDevices();
         _microphoneBox.SelectedIndexChanged += (_, _) => UpdateMicTestAvailability();
         _micTestButton.Click += (_, _) => TestMicrophone();
-        _updateLink.LinkClicked += (_, _) => OpenUpdateRelease();
+        _updateLink.LinkClicked += async (_, _) => await ShowUpdateAsync();
         _timer.Tick += (_, _) => UpdateElapsedTime();
         _updateTimer.Tick += async (_, _) => await CheckForUpdateAsync();
         FormClosing += MainFormClosing;
@@ -245,9 +245,73 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void OpenUpdateRelease()
+    private async Task ShowUpdateAsync()
     {
         if (_availableUpdate is not { } update) return;
+        if (_recorder.IsRecording || _busy)
+        {
+            MessageBox.Show(this, "녹음과 MP3 저장을 마친 뒤 업데이트할 수 있습니다.", "앱 업데이트",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var cancellationToken = _updateCancellation.Token;
+        _updateLink.Enabled = false;
+        try
+        {
+            var manifest = await update.GetSignedManifestAsync(cancellationToken);
+            if (cancellationToken.IsCancellationRequested) return;
+
+            var releaseButton = new TaskDialogButton("릴리스 페이지 보기");
+            var updateButton = new TaskDialogButton("업데이트 후 다시 시작");
+            var canInstall = manifest is not null && !_recorder.IsRecording && !_busy;
+            var page = new TaskDialogPage
+            {
+                Caption = "앱 업데이트",
+                Heading = $"새 버전 v{update.Version}",
+                Text = canInstall
+                    ? $"승인하면 업데이트 파일({manifest!.Length / (1024.0 * 1024):0.#} MiB)을 내려받아 검증한 뒤 앱을 다시 시작합니다."
+                    : "릴리스 페이지에서 새 실행 파일을 내려받을 수 있습니다.",
+                Icon = TaskDialogIcon.Information,
+            };
+            if (canInstall) page.Buttons.Add(updateButton);
+            page.Buttons.Add(releaseButton);
+            page.Buttons.Add(TaskDialogButton.Cancel);
+            var result = TaskDialog.ShowDialog(this, page);
+            if (result == releaseButton) OpenUpdateRelease(update);
+            if (result != updateButton || manifest is null) return;
+
+            using var progress = new UpdateProgressForm(
+                (reporter, token) => PortableUpdate.DownloadAndPrepareAsync(update, manifest, reporter, token))
+            {
+                Font = Font,
+                BackColor = BackColor,
+            };
+            progress.ShowDialog(this);
+            if (progress.Prepared) Close();
+            else if (progress.Error is { } error) ShowUpdateError(update, error);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException or
+            System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException or OperationCanceledException)
+        {
+            if (!cancellationToken.IsCancellationRequested) ShowUpdateError(update, exception);
+        }
+        finally
+        {
+            if (!cancellationToken.IsCancellationRequested) _updateLink.Enabled = true;
+        }
+    }
+
+    private void ShowUpdateError(ReleaseUpdate update, Exception exception)
+    {
+        Debug.WriteLine(exception);
+        var result = MessageBox.Show(this, $"업데이트 파일을 준비하지 못했습니다.\n\n{exception.Message}\n\n릴리스 페이지를 열까요?",
+            "업데이트 오류", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (result == DialogResult.Yes) OpenUpdateRelease(update);
+    }
+
+    private void OpenUpdateRelease(ReleaseUpdate update)
+    {
         try
         {
             Process.Start(new ProcessStartInfo(update.ReleaseUrl) { UseShellExecute = true });

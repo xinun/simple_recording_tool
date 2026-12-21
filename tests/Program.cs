@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using MeetRecorder;
 using NAudio.Wave;
@@ -32,6 +33,34 @@ Check(ReleaseUpdate.GetAvailableUpdate(release with { Assets = [] }, currentVers
     ReleaseUpdate.GetAvailableUpdate(release with { Assets = [new("MeetRecorder.exe", "starter", 0)] }, currentVersion) is null,
     "An update is available only when its executable is uploaded.");
 
+Check(availableUpdate is { HasManifest: false } &&
+    ReleaseUpdate.GetAvailableUpdate(release with
+    {
+        Assets = [new("MeetRecorder.exe", "uploaded", 1024), new("latest.json", "uploaded", 300)],
+    }, currentVersion) is { HasManifest: true },
+    "A release without a signed manifest must retain the manual link.");
+
+using var signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+var packageBytes = new byte[] { 1, 2, 3, 4 };
+var signedPayload = JsonSerializer.SerializeToUtf8Bytes(new
+{
+    app = "MeetRecorder", runtime = "win-x64", version = "0.2.0", size = packageBytes.Length,
+    sha256 = Convert.ToHexString(SHA256.HashData(packageBytes)),
+});
+var signature = signingKey.SignData(signedPayload, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+var envelope = JsonSerializer.SerializeToUtf8Bytes(new { payload = signedPayload, signature });
+var update = SignedUpdate.Verify(envelope, signingKey.ExportSubjectPublicKeyInfo());
+Check(update.Version == new Version(0, 2, 0), "A correctly signed manifest must identify its approved version.");
+var changedPayload = (byte[])signedPayload.Clone();
+changedPayload[0] ^= 1;
+var tampered = JsonSerializer.SerializeToUtf8Bytes(new { payload = changedPayload, signature });
+try
+{
+    SignedUpdate.Verify(tampered, signingKey.ExportSubjectPublicKeyInfo());
+    throw new Exception("Expected a signature mismatch.");
+}
+catch (InvalidDataException) { }
+
 var deviceError = new IOException("Device disconnected");
 var early = new FakeCapture();
 using (var tracker = new CaptureStopTracker(early))
@@ -64,6 +93,13 @@ var directory = Path.Combine(Path.GetTempPath(), "RecorderChecks-" + Guid.NewGui
 Directory.CreateDirectory(directory);
 try
 {
+    var packagePath = Path.Combine(directory, "package.exe");
+    File.WriteAllBytes(packagePath, packageBytes);
+    Check(update.MatchesFile(packagePath), "The signed executable digest must match before replacement.");
+    packageBytes[0] ^= 1;
+    File.WriteAllBytes(packagePath, packageBytes);
+    Check(!update.MatchesFile(packagePath), "A same-size modified executable must be rejected.");
+
     var wav = Path.Combine(directory, "input.wav");
     using (var writer = new WaveFileWriter(wav, new WaveFormat(44100, 16, 2)))
         writer.Write(new byte[176400], 0, 176400);
@@ -107,7 +143,7 @@ finally
 {
     Directory.Delete(directory, true);
 }
-Console.WriteLine("PASS: release selection, early device stop, normal stop, failure during stop, event cleanup, recovered MP3/readback, WAV preservation on failure.");
+Console.WriteLine("PASS: release selection, signed manifest and executable integrity, capture stop, recovered MP3/readback, WAV preservation.");
 
 sealed class FakeCapture : IWaveIn
 {
